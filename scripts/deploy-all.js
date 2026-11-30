@@ -199,14 +199,14 @@ async function main() {
       name: serviceName,
       ownerId,
       autoDeploy: 'yes',
+      image: {
+        ownerId,
+        imagePath,
+        ...(registryCredentialId ? { registryCredentialId } : {}),
+      },
       serviceDetails: {
         runtime: 'image',
         plan: 'free',
-        image: {
-          ownerId,
-          imagePath,
-          ...(registryCredentialId ? { registryCredentialId } : {}),
-        },
       },
     });
     if (!createRes.ok) {
