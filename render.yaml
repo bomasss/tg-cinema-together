@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: tg-cinema-together
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server/index.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_ID
+        sync: false
+      - key: TG_API_ID
+        sync: false
+      - key: TG_API_HASH
+        sync: false
+      - key: MINI_APP_URL
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: STATE_GIST_ID
+        sync: false

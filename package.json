@@ -1,0 +1,22 @@
+{
+  "name": "tg-cinema-together",
+  "version": "1.0.0",
+  "description": "Telegram Mini App for watching movies and series together in real time (iOS & Android)",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node scripts/selftest.js",
+    "deploy": "node scripts/deploy-all.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "telegram": "^2.26.22",
+    "ws": "^8.18.1"
+  }
+}

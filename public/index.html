@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <title>Кинозал Вместе 🍿</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <script src="https://vk.com/js/api/videoplayer.js" async></script>
+  <script src="./config.js"></script>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Cold-start wakeup / connecting screen -->
+  <div id="wakeupOverlay" class="wakeup-overlay">
+    <div class="wakeup-card">
+      <div class="wakeup-spinner">🍿</div>
+      <h2>Открываем ваш кинозал...</h2>
+      <p id="wakeupStatus">Подключаемся к серверу синхронизации</p>
+    </div>
+  </div>
+
+  <div id="appRoot" class="app-root">
+    <!-- Top Header (hidden automatically in Horizontal Cinema Mode unless controls shown) -->
+    <header id="topBar" class="top-bar">
+      <div class="room-left">
+        <span class="live-dot" id="connDot" title="Статус соединения"></span>
+        <div id="participantsBar" class="participants-bar"></div>
+      </div>
+      <div class="room-actions">
+        <button id="btnPlaylist" class="chip-btn" type="button" title="Серии и видео">
+          📚 <span id="playlistCount">0</span>
+        </button>
+        <button id="btnLandscape" class="chip-btn accent" type="button" title="Горизонтальный режим на весь экран">
+          ⛶ Экран
+        </button>
+      </div>
+    </header>
+
+    <!-- Video Stage -->
+    <section id="videoStage" class="video-stage">
+      <div id="playerContainer" class="player-container">
+        <!-- Empty state when no movie is dropped yet -->
+        <div id="emptyVideoState" class="empty-video-state">
+          <div class="empty-icon">🎬</div>
+          <h3 id="emptyTitle">Кинозал готов к сеансу</h3>
+          <p id="emptyHint">
+            Закинь видеофайл или ссылку (VK Видео, Rutube, YouTube, .mp4) прямо в диалог с ботом — и оно сразу появится здесь!
+          </p>
+          <button id="btnOpenAddModal" class="primary-pill hidden" type="button">
+            ➕ Вставить ссылку здесь
+          </button>
+        </div>
+
+        <!-- HTML5 / HLS Video Element (playsinline is mandatory on iPhone so HTML floating chat stays visible!) -->
+        <video
+          id="html5Player"
+          class="media-el hidden"
+          playsinline
+          webkit-playsinline
+          preload="metadata"
+        ></video>
+
+        <!-- Embedded Player Container (YouTube / VK / Rutube) -->
+        <div id="embedWrapper" class="media-el embed-wrapper hidden"></div>
+
+        <!-- Non-admin shield for iframe players so accidental touches don't desync local iframe -->
+        <div id="guestIframeShield" class="guest-iframe-shield hidden"></div>
+
+        <!-- 1-Tap Audio/Autoplay Unlock Gate required by iOS WebKit & Android WebView -->
+        <div id="unlockOverlay" class="unlock-overlay hidden">
+          <button id="btnUnlockPlay" class="unlock-btn" type="button">
+            🍿 Нажмите, чтобы включить звук и синхронизироваться
+          </button>
+        </div>
+
+        <!-- Floating Reactions Layer -->
+        <div id="reactionsLayer" class="reactions-layer"></div>
+
+        <!-- Horizontal Mode Ephemeral Floating Messages ("в горизонтальном сообщения на чуть-чуть всплывают") -->
+        <div id="floatingMessages" class="floating-messages"></div>
+
+        <!-- Horizontal Mode Quick Chat Input Overlay -->
+        <div id="landscapeReplyBox" class="landscape-reply-box hidden">
+          <form id="landscapeChatForm" class="landscape-chat-form">
+            <input
+              id="landscapeChatInput"
+              type="text"
+              maxlength="500"
+              placeholder="Написать сообщение поверх фильма..."
+              autocomplete="off"
+            />
+            <button type="submit" class="send-btn">➤</button>
+            <button type="button" id="btnCloseLandscapeReply" class="icon-close-btn">✕</button>
+          </form>
+        </div>
+
+        <!-- Custom Synced Player Controls Overlay -->
+        <div id="controlsOverlay" class="controls-overlay">
+          <div class="controls-top">
+            <div class="video-title-wrap">
+              <span id="roleBadge" class="role-badge">Зритель</span>
+              <span id="videoTitleLabel" class="video-title-label">Без названия</span>
+            </div>
+            <div class="controls-top-right">
+              <span id="syncBadge" class="sync-badge">Синхронно</span>
+              <button id="btnExitLandscape" class="ctrl-btn exit-fs-btn" type="button" title="Вертикальный режим">
+                ✕ Свернуть
+              </button>
+            </div>
+          </div>
+
+          <div class="controls-center" id="adminCenterControls">
+            <button id="btnSeekBack" class="circle-ctrl-btn" type="button" title="-10 секунд">↺ 10</button>
+            <button id="btnPlayPause" class="circle-ctrl-btn big" type="button" title="Пауза / Старт">▶️</button>
+            <button id="btnSeekFwd" class="circle-ctrl-btn" type="button" title="+10 секунд">10 ↻</button>
+          </div>
+
+          <div class="controls-bottom">
+            <div class="timeline-row">
+              <span id="timeCurrent" class="time-label">00:00</span>
+              <input
+                id="seekSlider"
+                class="seek-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="0.5"
+                value="0"
+              />
+              <span id="timeDuration" class="time-label">00:00</span>
+            </div>
+
+            <div class="bottom-Specification-row">
+              <div class="left-tools">
+                <button id="btnMute" class="ctrl-btn" type="button" title="Звук">🔊</button>
+                <button id="btnForceSync" class="ctrl-btn" type="button" title="Синхронизировать всех">
+                  🔄 Синхрон
+                </button>
+                <button id="btnSpeed" class="ctrl-btn admin-only hidden" type="button" title="Скорость">
+                  1x
+                </button>
+                <button
+                  id="btnPartnerPausePerm"
+                  class="ctrl-btn admin-only hidden"
+                  type="button"
+                  title="Разрешить партнёру ставить паузу"
+                >
+                  🤝 Пауза вдвоём
+                </button>
+              </div>
+
+              <div class="right-tools">
+                <!-- Quick reply & heart visible in Horizontal Cinema Mode -->
+                <button id="btnLandscapeQuickHeart" class="ctrl-btn landscape-only" type="button">❤️</button>
+                <button id="btnLandscapeOpenReply" class="ctrl-btn landscape-only" type="button">
+                  💬 Написать
+                </button>
+                <button id="btnToggleFullscreen" class="ctrl-btn" type="button" title="На весь экран">
+                  ⛶
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Vertical Mode Live Chat Dialog ("общаться в вертикальном режиме через диалоговое окно") -->
+    <section id="chatSection" class="chat-section">
+      <div class="reactions-strip">
+        <button class="react-pill" data-emoji="❤️" type="button">❤️</button>
+        <button class="react-pill" data-emoji="😂" type="button">😂</button>
+        <button class="react-pill" data-emoji="🥺" type="button">🥺</button>
+        <button class="react-pill" data-emoji="😱" type="button">😱</button>
+        <button class="react-pill" data-emoji="🔥" type="button">🔥</button>
+        <button class="react-pill" data-emoji="💋" type="button">💋</button>
+        <span id="typingIndicator" class="typing-indicator"></span>
+      </div>
+
+      <div id="chatMessages" class="chat-messages">
+        <div class="chat-welcome">
+          💬 Чат кинозала. В вертикальном режиме общайтесь здесь, а если повернуть телефон горизонтально — сообщения будут красиво всплывать поверх фильма на пару секунд!
+        </div>
+      </div>
+
+      <form id="chatForm" class="chat-form">
+        <input
+          id="chatInput"
+          class="chat-input"
+          type="text"
+          maxlength="500"
+          placeholder="Написать сообщение..."
+          autocomplete="off"
+        />
+        <button class="send-btn" type="submit" aria-label="Отправить">➤</button>
+      </form>
+    </section>
+  </div>
+
+  <!-- Slide-up Playlist & Add Link Drawer -->
+  <div id="playlistDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-sheet">
+      <div class="drawer-header">
+        <h3>📚 Серии и фильмы в зале</h3>
+        <button id="btnCloseDrawer" class="icon-close-btn" type="button">✕</button>
+      </div>
+
+      <div id="adminAddUrlPanel" class="admin-add-panel hidden">
+        <form id="addUrlForm" class="add-url-form">
+          <input
+            id="addUrlInput"
+            type="url"
+            placeholder="Ссылка на VK Видео, Rutube, YouTube или .mp4/.m3u8"
+            required
+          />
+          <button type="submit" class="primary-pill">Загрузить</button>
+        </form>
+        <p class="drawer-hint">
+          💡 Совет: видеофайлы и фильмы из Telegram удобнее всего просто пересылать прямо в диалог с ботом!
+        </p>
+      </div>
+
+      <div id="playlistItems" class="playlist-items"></div>
+    </div>
+  </div>
+
+  <script src="./app.js" type="module"></script>
+</body>
+</html>
