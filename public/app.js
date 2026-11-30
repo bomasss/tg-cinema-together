@@ -970,9 +970,20 @@ function showControlsTemporarily() {
 els.btnUnlockPlay.addEventListener('click', () => {
   state.audioUnlocked = true;
   els.unlockOverlay.classList.add('hidden');
-  // Touch HTML5 audio context on gesture
+  // Unlock HTML5 <video> element synchronously inside user tap gesture (critical for iPhone WebKit!)
   if (player.type === 'html5') {
     els.html5Player.muted = false;
+    if (state.playback.isPlaying) {
+      els.html5Player.play().catch(() => {});
+    } else {
+      // Brief play->pause unlocks the element for future WebSocket-driven play commands on iOS
+      const p = els.html5Player.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!state.playback.isPlaying) els.html5Player.pause();
+        }).catch(() => {});
+      }
+    }
   }
   applyPlaybackToAdapter(state.playback, true);
   showControlsTemporarily();
@@ -998,6 +1009,15 @@ els.btnPlayPause.addEventListener('click', () => {
   state.audioUnlocked = true;
   els.unlockOverlay.classList.add('hidden');
   const nextPlay = !state.playback.isPlaying;
+  // Trigger local play/pause immediately inside user gesture so iOS/Android never blocks it
+  if (player.type === 'html5') {
+    els.html5Player.muted = false;
+    if (nextPlay) {
+      els.html5Player.play().catch(() => {});
+    } else {
+      els.html5Player.pause();
+    }
+  }
   wsSend({
     type: nextPlay ? 'PLAY' : 'PAUSE',
     currentTime: player.getCurrentTime(),

@@ -1,16 +1,40 @@
+import bigInt from 'big-integer';
 import { TelegramClient, Api } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 
-const CHUNK_ALIGN = 4096; // MTProto offset alignment requirement
-const REQUEST_CHUNK_SIZE = 512 * 1024; // 512 KB per MTProto chunk
-// Cap open-ended browser range requests to 8 MB windows so memory stays tiny and seeking is instant
-const MAX_OPEN_RANGE_WINDOW = 8 * 1024 * 1024;
+const REQUEST_CHUNK_SIZE = 512 * 1024; // 512 KB per MTProto chunk (divides 1 MB evenly!)
+const CHUNK_ALIGN = REQUEST_CHUNK_SIZE; // Aligning to 512 KB avoids GenericDownloadIter extra round-trips & 1MB boundary errors
+// Cap open-ended browser range requests to 4 MB windows so initial start & seeking are lightning-fast
+const MAX_OPEN_RANGE_WINDOW = 4 * 1024 * 1024;
 
 let mtClient = null;
 let mtConnecting = null;
 const mediaCache = new Map(); // videoId -> Api.MessageMediaDocument
 const botFileUrlCache = new Map(); // tgFileId -> { url, expiresAt }
 const memoryBuffers = new Map(); // videoId -> Buffer (used for selftests)
+
+// 16 MB LRU cache (32 x 512 KB chunks) + in-flight deduplication so both viewers share chunks instantly!
+const MAX_CACHED_CHUNKS = 32;
+const mtChunkCache = new Map(); // `${videoId}:${alignedBlockOffset}` -> Buffer
+const mtInFlightChunks = new Map(); // `${videoId}:${alignedBlockOffset}` -> Promise<Buffer>
+
+function getCachedChunk(key) {
+  if (!mtChunkCache.has(key)) return null;
+  const val = mtChunkCache.get(key);
+  // Refresh LRU order
+  mtChunkCache.delete(key);
+  mtChunkCache.set(key, val);
+  return val;
+}
+
+function setCachedChunk(key, buf) {
+  if (mtChunkCache.has(key)) mtChunkCache.delete(key);
+  mtChunkCache.set(key, buf);
+  while (mtChunkCache.size > MAX_CACHED_CHUNKS) {
+    const oldestKey = mtChunkCache.keys().next().value;
+    mtChunkCache.delete(oldestKey);
+  }
+}
 
 export function registerTestBuffer(videoId, buffer) {
   memoryBuffers.set(videoId, buffer);
@@ -114,8 +138,8 @@ export async function getMtprotoClient(stateStore) {
   return mtConnecting;
 }
 
-async function resolveMtprotoMedia(videoItem, stateStore) {
-  if (mediaCache.has(videoItem.id)) {
+async function resolveMtprotoMedia(videoItem, stateStore, forceRefresh = false) {
+  if (!forceRefresh && mediaCache.has(videoItem.id)) {
     return mediaCache.get(videoItem.id);
   }
 
@@ -394,16 +418,65 @@ async function streamViaMtproto(req, res, media, video, mimeType, stateStore) {
   });
 
   try {
-    const iter = client.iterDownload({
-      file: media,
-      offset: BigInt(alignedOffset),
-      requestSize: REQUEST_CHUNK_SIZE,
-    });
+    const fetchAlignedBlock = async (blockOffset) => {
+      const cacheKey = `${video.id}:${blockOffset}`;
+      const hit = getCachedChunk(cacheKey);
+      if (hit) return hit;
 
-    for await (const rawChunk of iter) {
-      if (aborted || remaining <= 0 || res.writableEnded) break;
+      if (mtInFlightChunks.has(cacheKey)) {
+        return mtInFlightChunks.get(cacheKey);
+      }
 
-      let chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+      const promise = (async () => {
+        const pullOnce = async (targetMedia) => {
+          const iter = client.iterDownload({
+            file: targetMedia,
+            offset: bigInt(blockOffset),
+            requestSize: REQUEST_CHUNK_SIZE,
+            limit: 1,
+          });
+          for await (const raw of iter) {
+            return Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+          }
+          return Buffer.alloc(0);
+        };
+
+        let buf;
+        try {
+          buf = await pullOnce(media);
+        } catch (innerErr) {
+          if (String(innerErr?.errorMessage || innerErr?.message || '').includes('FILEREF')) {
+            mediaCache.delete(video.id);
+            const fresh = await resolveMtprotoMedia(video, stateStore, true);
+            if (!fresh) throw innerErr;
+            media = fresh;
+            buf = await pullOnce(fresh);
+          } else {
+            throw innerErr;
+          }
+        }
+
+        if (buf.length > 0) {
+          setCachedChunk(cacheKey, buf);
+        }
+        return buf;
+      })();
+
+      mtInFlightChunks.set(cacheKey, promise);
+      try {
+        return await promise;
+      } finally {
+        mtInFlightChunks.delete(cacheKey);
+      }
+    };
+
+    for (
+      let blockOffset = alignedOffset;
+      blockOffset <= end && !aborted && remaining > 0 && !res.writableEnded;
+      blockOffset += REQUEST_CHUNK_SIZE
+    ) {
+      let chunk = await fetchAlignedBlock(blockOffset);
+      if (!chunk || chunk.length === 0 || aborted || res.writableEnded) break;
 
       if (skipLeading > 0) {
         if (chunk.length <= skipLeading) {
@@ -423,8 +496,6 @@ async function streamViaMtproto(req, res, media, video, mimeType, stateStore) {
       if (!canContinue && !aborted) {
         await new Promise((resolve) => res.once('drain', resolve));
       }
-
-      if (remaining <= 0) break;
     }
 
     if (!res.writableEnded) {
